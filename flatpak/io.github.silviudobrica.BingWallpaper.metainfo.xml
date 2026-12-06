@@ -45,6 +45,11 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="1.4.8" date="2026-12-06">
+      <description>
+        <p>The text under the preview now always reads Copyright, Title, Quiz; the image's title shows when hovering over Title.</p>
+      </description>
+    </release>
     <release version="1.4.7" date="2026-12-06">
       <description>
         <p>The daily image can now be shown on the Plasma Login Manager login screen. The preview shows the image's title, with links to its copyright caption and the Bing homepage quiz.</p>

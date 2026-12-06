@@ -43,7 +43,7 @@ from platform_linux import APP_DISPLAY_NAME, APP_ID, LinuxPlatform, linux_paths
 try:
     from _version import __version__ as VERSION
 except ImportError:
-    VERSION = "1.4.7"
+    VERSION = "1.4.8"
 
 # Name of the launcher script the Flatpak manifest installs into /app/bin.
 LAUNCHER_NAME = "bing-wallpaper"
@@ -515,7 +515,7 @@ class MainWindow(QMainWindow):
         name_font.setPointSize(name_font.pointSize() + 1)
         self.preview_name.setFont(name_font)
         preview_layout.addWidget(self.preview_name)
-        # Copyright | title | Quiz, from Bing's description of the image.
+        # Copyright | Title | Quiz; the texts themselves show on hover.
         self.preview_info = QWidget()
         info_row = QHBoxLayout(self.preview_info)
         info_row.setContentsMargins(0, 0, 0, 0)
@@ -524,8 +524,7 @@ class MainWindow(QMainWindow):
         self.preview_copyright = QLabel()
         self.preview_copyright.linkActivated.connect(self.service.open_url)
         info_row.addWidget(self.preview_copyright)
-        self.preview_title = QLabel()
-        self.preview_title.setTextFormat(Qt.PlainText)
+        self.preview_title = QLabel("Title")
         info_row.addWidget(self.preview_title)
         self.preview_quiz = QLabel()
         self.preview_quiz.setToolTip("Bing homepage quiz")
@@ -639,8 +638,9 @@ class MainWindow(QMainWindow):
         self.redraw_preview()
 
     def refresh_preview_info(self):
-        """Copyright (hover: the caption, click: Bing's page about it), the
-        title, and Quiz (click: Bing's homepage quiz) under the preview."""
+        """Copyright (hover: the caption, click: Bing's page about it), Title
+        (hover: the image's title) and Quiz (click: Bing's homepage quiz)
+        under the preview."""
         info = self.service.image_info_for(self.preview_path) if self.preview_name.text() else None
         info = info or {}
 
@@ -650,7 +650,7 @@ class MainWindow(QMainWindow):
         self.preview_copyright.setText(link("Copyright", info.get("copyright_link")))
         self.preview_copyright.setToolTip(info.get("copyright", ""))
         self.preview_copyright.setVisible(bool(info.get("copyright") or info.get("copyright_link")))
-        self.preview_title.setText(info.get("title", ""))
+        self.preview_title.setToolTip(info.get("title", ""))
         self.preview_title.setVisible(bool(info.get("title")))
         self.preview_quiz.setText(link("Quiz", info.get("quiz_url")))
         self.preview_quiz.setVisible(bool(info.get("quiz_url")))

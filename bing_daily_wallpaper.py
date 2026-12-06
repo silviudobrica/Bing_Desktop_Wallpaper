@@ -41,7 +41,7 @@ def check_single_instance():
 try:
     from _version import __version__ as VERSION
 except ImportError:
-    VERSION = "1.4.7"
+    VERSION = "1.4.8"
 
 # Configuration
 # Bing API, retry and retention constants live in bing_core.py.
@@ -745,14 +745,15 @@ class BingTrayApp(WallpaperService):
         preview_name_label = ttk.Label(preview_frame, font=("Segoe UI", 10, "bold"), anchor="center")
         preview_name_label.grid(row=1, column=0, sticky="ew", pady=(8, 0))
 
-        # Copyright | title | Quiz, from Bing's description of the image.
+        # Copyright | Title | Quiz; the texts themselves show on hover.
         info_frame = ttk.Frame(preview_frame)
         info_frame.grid(row=2, column=0, pady=(4, 0))
         link_font = ("Segoe UI", 9, "underline")
         copyright_label = ttk.Label(info_frame, text="Copyright")
-        title_label = ttk.Label(info_frame, font=("Segoe UI", 9))
+        title_label = ttk.Label(info_frame, text="Title", font=("Segoe UI", 9))
         quiz_label = ttk.Label(info_frame, text="Quiz")
         copyright_tip = HoverTip(copyright_label)
+        title_tip = HoverTip(title_label)
         HoverTip(quiz_label, "Bing homepage quiz")
         info_links = {}
 
@@ -765,12 +766,15 @@ class BingTrayApp(WallpaperService):
 
         def refresh_preview_info(path):
             """Copyright (hover: the caption, click: Bing's page about it),
-            the title, and Quiz (click: Bing's homepage quiz)."""
+            Title (hover: the image's title) and Quiz (click: Bing's
+            homepage quiz)."""
             info = (self.image_info_for(path) if path else None) or {}
             info_links.clear()
             info_links.update({k: info.get(k) for k in ("copyright_link", "quiz_url")})
             copyright_tip.text = info.get("copyright", "")
             copyright_tip.hide()
+            title_tip.text = info.get("title", "")
+            title_tip.hide()
             for widget in (copyright_label, title_label, quiz_label):
                 widget.pack_forget()
             for widget, shown, url in (
@@ -780,11 +784,9 @@ class BingTrayApp(WallpaperService):
             ):
                 if not shown:
                     continue
-                if widget is title_label:
-                    widget.configure(text=info["title"])
-                elif url:
+                if url:
                     widget.configure(font=link_font, foreground="#0563c1", cursor="hand2")
-                else:
+                elif widget is not title_label:
                     widget.configure(font=("Segoe UI", 9), foreground="", cursor="")
                 widget.pack(side="left", padx=9)
             if info_frame.pack_slaves():

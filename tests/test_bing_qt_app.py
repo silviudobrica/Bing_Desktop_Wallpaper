@@ -169,9 +169,10 @@ def test_window_builds_and_status_rows_populate(env):
     assert not window.preview_label.pixmap().isNull()
     assert window.gallery_counter.text() == "1/1"
 
-    # Copyright | title | Quiz under the preview
+    # Copyright | Title | Quiz under the preview; the texts show on hover
     assert not window.preview_info.isHidden()
-    assert window.preview_title.text() == "Storybook panorama"
+    assert window.preview_title.text() == "Title"
+    assert window.preview_title.toolTip() == "Storybook panorama"
     assert window.preview_copyright.text() == '<a href="https://www.bing.com/search?q=bastion&amp;form=hpcapt">Copyright</a>'
     assert window.preview_copyright.toolTip() == "Fisherman's Bastion (© Getty)"
     assert window.preview_quiz.text() == '<a href="https://www.bing.com/search?q=Bing+homepage+quiz&amp;FORM=HPQUIZ">Quiz</a>'
