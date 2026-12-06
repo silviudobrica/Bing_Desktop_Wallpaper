@@ -26,6 +26,7 @@ The same app, with the same window, settings and tray menu, is available for Lin
 
 - **Wallpaper**: KDE Plasma through the shell's scripting interface (silent); GNOME and other desktops through the XDG Wallpaper portal (the desktop may ask once).
 - **Lock screen**: KDE through `kscreenlockerrc`; GNOME through gsettings or the portal.
+- **Login screen (optional)**: Plasma Login Manager, the login screen of Plasma 6.6 and later. Turning the option on asks for the administrator password once; the daily images after that need none.
 - **Proxies**: the system proxy is looked up before every request through the XDG ProxyResolver portal, then KDE's `kioslaverc`, GNOME's gsettings and the environment, so a changed proxy is used by the very next download. An explicit proxy in Settings still wins.
 - **Autostart**: the XDG Background portal (Settings > Run at Startup).
 - **Notifications**: the XDG Notification portal in the Flatpak (wallpaper changed, update available, repeated failures); the tray icon outside it.

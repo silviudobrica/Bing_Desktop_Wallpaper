@@ -79,6 +79,15 @@ class Platform:
         """Description of a policy that pins the lock screen, or None."""
         return None
 
+    # The screen shown before anyone is logged in, where it is separate from
+    # the lock screen (Linux display managers).
+    supports_login_screen = False
+
+    def set_login_screen(self, image_path, allow_prompt=False):
+        """Return (ok, detail). allow_prompt: the user is at the Settings
+        dialog, so asking for the administrator password is acceptable."""
+        return False, "login screen is not supported on this platform"
+
     def system_proxies(self, url=None):
         """Current system proxy settings as a requests proxies dict ({} when
         direct). Called before every request, never cached by the service."""
@@ -133,6 +142,10 @@ class WallpaperService:
         self.cleanup_partial_downloads()
 
         self.config = self.load_config()
+        # Title, copyright and links of each downloaded image, by date; the
+        # Bing API only returns them for the last few days.
+        self.image_info_file = self.config_file.with_name("image_info.json")
+        self.image_info = self.load_image_info()
         interval_minutes = self.config.get("check_interval_minutes", DEFAULT_INTERVAL_MINUTES)
         self.check_interval = interval_minutes * 60 if interval_minutes > 0 else 0
 
@@ -475,6 +488,8 @@ class WallpaperService:
         self.on_wallpaper_applied(image_path)
         if self.config.get("set_lock_screen", False):
             self.apply_lock_screen(image_path)
+        if self.config.get("set_login_screen", False):
+            self.apply_login_screen(image_path)
         return True
 
     def apply_lock_screen(self, image_path):
@@ -499,6 +514,67 @@ class WallpaperService:
             return True
         self.record_error(f"Lock screen update failed: {detail}")
         return False
+
+    def apply_login_screen(self, image_path, allow_prompt=False):
+        """Set the login screen image. Never blocks the caller's (UI) thread.
+        allow_prompt lets the platform ask for the administrator password."""
+        if threading.current_thread() is threading.main_thread():
+            threading.Thread(target=self._set_login_screen_blocking, args=(image_path, allow_prompt), daemon=True).start()
+        else:
+            self._set_login_screen_blocking(image_path, allow_prompt)
+
+    def _set_login_screen_blocking(self, image_path, allow_prompt=False):
+        image_path = Path(image_path)
+        try:
+            ok, detail = self.platform.set_login_screen(image_path, allow_prompt=allow_prompt)
+        except Exception as e:
+            ok, detail = False, str(e)
+        if ok:
+            log_msg(f"Login screen updated: {image_path.name} via {detail}")
+            return True
+        self.record_error(f"Login screen update failed: {detail}")
+        return False
+
+    def load_image_info(self):
+        try:
+            with open(self.image_info_file, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                return {str(k): v for k, v in data.items() if isinstance(v, dict)}
+        except FileNotFoundError:
+            pass
+        except Exception as e:
+            log_msg(f"Error loading image info: {e}", "error")
+        return {}
+
+    def remember_image_info(self, entries):
+        """Keep the info of the given Bing entries and drop it for images
+        that are no longer on disk."""
+        info = dict(self.image_info)
+        for entry in entries:
+            if entry.get("info"):
+                info[entry["date"]] = entry["info"]
+        keep = {entry["date"] for entry in entries}
+        keep.update(core.image_info_key(p) for p in self.image_dir.glob("bing_*.jpg"))
+        info = {date: value for date, value in info.items() if date in keep}
+        if info == self.image_info:
+            return
+        self.image_info = info
+        temp_path = self.image_info_file.with_name(self.image_info_file.name + ".tmp")
+        try:
+            self.image_info_file.parent.mkdir(parents=True, exist_ok=True)
+            with open(temp_path, "w", encoding="utf-8") as f:
+                json.dump(info, f, indent=2, ensure_ascii=False)
+            os.replace(temp_path, self.image_info_file)
+        except Exception as e:
+            log_msg(f"Error saving image info: {e}", "error")
+
+    def image_info_for(self, image_path):
+        """Saved info of a wallpaper file (see core.bing_image_info), or None
+        for images downloaded before the app kept it."""
+        if not image_path:
+            return None
+        return self.image_info.get(core.image_info_key(image_path))
 
     def cleanup_old_images(self):
         """Delete wallpapers older than keep_images_days (0 = keep forever).
@@ -569,6 +645,7 @@ class WallpaperService:
                 self._on_check_failed("No image info returned from Bing API")
                 return
 
+            self.remember_image_info(images)
             today = images[0]
             path = self.download_image(today["urls"], today["date"])
             if not path:

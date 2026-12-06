@@ -55,6 +55,9 @@ def make_platform(paths):
     platform.startup = False
     platform.set_wallpaper = lambda path: platform.wallpapers.append(Path(path))
     platform.set_lock_screen = lambda path: (True, "fake")
+    platform.login_screens = []
+    platform._login_manager_found = True  # never ask the host from a test
+    platform.set_login_screen = lambda path, allow_prompt=False: (platform.login_screens.append((Path(path), allow_prompt)), (True, "fake"))[1]
     platform.notify = lambda title, message: platform.notifications.append((title, message))
     platform.open_url = lambda url: platform.opened.append(url)
     platform.open_path = lambda path: platform.opened.append(str(path))
@@ -139,7 +142,9 @@ def wait_until(predicate, timeout=5.0):
 def test_window_builds_and_status_rows_populate(env):
     api_url = env.service.bing_api_url(1 + env.service.get_int_setting("backfill_days", 7, 0, 7))
     env.service.session.routes[api_url] = FakeResponse(payload={"images": [
-        {"startdate": "20261119", "urlbase": "/th?id=OHR.X", "title": "t", "copyright": "c"}]})
+        {"startdate": "20261119", "urlbase": "/th?id=OHR.X", "title": "Storybook panorama",
+         "copyright": "Fisherman's Bastion (© Getty)", "copyrightlink": "https://www.bing.com/search?q=bastion&form=hpcapt",
+         "quiz": "/search?q=Bing+homepage+quiz&FORM=HPQUIZ"}]})
     env.service.session.routes[f"{core.BING_IMAGE_HOST}/th?id=OHR.X_UHD.jpg"] = FakeResponse(
         body=jpeg_bytes((1, 2, 3)), headers={"Content-Type": "image/jpeg"})
 
@@ -151,6 +156,7 @@ def test_window_builds_and_status_rows_populate(env):
     assert window.status_labels["status"].text() == "Waiting for first check"
     assert window.status_labels["desktop"].text() == "KDE Plasma (Flatpak)"
     assert window.status_labels["interval"].text() == "720 minutes"
+    assert window.preview_info.isHidden()  # nothing to describe yet
 
     env.service.check_and_update(force=True)
     QApplication.processEvents()
@@ -162,6 +168,23 @@ def test_window_builds_and_status_rows_populate(env):
     assert window.preview_name.text() == "bing_20261119.jpg"
     assert not window.preview_label.pixmap().isNull()
     assert window.gallery_counter.text() == "1/1"
+
+    # Copyright | title | Quiz under the preview
+    assert not window.preview_info.isHidden()
+    assert window.preview_title.text() == "Storybook panorama"
+    assert window.preview_copyright.text() == '<a href="https://www.bing.com/search?q=bastion&amp;form=hpcapt">Copyright</a>'
+    assert window.preview_copyright.toolTip() == "Fisherman's Bastion (© Getty)"
+    assert window.preview_quiz.text() == '<a href="https://www.bing.com/search?q=Bing+homepage+quiz&amp;FORM=HPQUIZ">Quiz</a>'
+    assert window.preview_quiz.toolTip() == "Bing homepage quiz"
+    window.preview_copyright.linkActivated.emit("https://www.bing.com/search?q=bastion&form=hpcapt")
+    window.preview_quiz.linkActivated.emit("https://www.bing.com/search?q=Bing+homepage+quiz&FORM=HPQUIZ")
+    assert env.platform.opened == ["https://www.bing.com/search?q=bastion&form=hpcapt",
+                                   "https://www.bing.com/search?q=Bing+homepage+quiz&FORM=HPQUIZ"]
+
+    # an image from before the app kept this has no row at all
+    env.service.image_info = {}
+    window.refresh_preview_info()
+    assert window.preview_info.isHidden()
     window.close()
 
 
@@ -229,6 +252,8 @@ def test_settings_dialog_round_trips_config(env):
     dialog.keep_days.setText("30")
     dialog.backfill_days.setText("3")
     dialog.lock_screen.setChecked(True)
+    assert dialog.login_screen.isEnabled() and not dialog.login_screen.isChecked()
+    dialog.login_screen.setChecked(True)
     dialog.startup.setChecked(True)
     dialog.save()
     assert dialog.result() == qt_app.QDialog.Accepted
@@ -240,6 +265,7 @@ def test_settings_dialog_round_trips_config(env):
     assert saved["market"] == "de-DE"
     assert saved["keep_images_days"] == 30 and saved["backfill_days"] == 3
     assert saved["set_lock_screen"] is True
+    assert saved["set_login_screen"] is True
     assert env.platform.startup is True
     assert env.service.last_status_message == "Settings saved"
     assert env.service.check_interval == 3600
@@ -248,6 +274,7 @@ def test_settings_dialog_round_trips_config(env):
     assert reopened.interval_combo.currentText() == "1 Hour"
     assert reopened.market.currentText() == "de-DE"
     assert reopened.lock_screen.isChecked() and reopened.startup.isChecked()
+    assert reopened.login_screen.isChecked()
     reopened.custom_interval.setText("90")
     reopened.save()
     assert env.service.load_config()["check_interval_minutes"] == 90

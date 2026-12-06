@@ -35,6 +35,12 @@ finish-args:
   - --filesystem=xdg-pictures/Bing:create
   # KDE lock screen image (written with the image plugin pointed at the file).
   - --filesystem=xdg-config/kscreenlockerrc
+  # Login screen image: KDE's own settings helper for Plasma Login Manager,
+  # called once (it asks for the administrator password) to point the login
+  # manager at the app's image. Reading /etc/plasmalogin.conf and letting the
+  # login screen account into the image folder go through the host
+  # (org.freedesktop.Flatpak below).
+  - --system-talk-name=org.kde.kcontrol.kcmplasmalogin
   # KDE proxy settings, read only when the ProxyResolver portal has no answer.
   - --filesystem=xdg-config/kioslaverc:ro
   # Set the Plasma wallpaper silently through the shell scripting interface;

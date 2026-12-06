@@ -110,9 +110,36 @@ def parse_image_date(path):
     return parse_bing_date(stem.split("_")[-1])
 
 
+def _bing_link(value):
+    """Absolute http(s) URL for a link field of the Bing JSON ('' when it is
+    missing or not a web link). Site-relative links get the Bing host."""
+    value = str(value or "").strip()
+    if value.startswith("/") and not value.startswith("//"):
+        return BING_IMAGE_HOST + value
+    return value if value.startswith(("https://", "http://")) else ""
+
+
+def bing_image_info(img):
+    """What the preview shows about an image, from one HPImageArchive entry:
+    title, copyright (the caption with the photo credit), copyright_link
+    (Bing search about the subject) and quiz_url (the homepage quiz)."""
+    return {
+        "title": str(img.get("title") or "").strip(),
+        "copyright": str(img.get("copyright") or "").strip(),
+        "copyright_link": _bing_link(img.get("copyrightlink")),
+        "quiz_url": _bing_link(img.get("quiz")),
+    }
+
+
+def image_info_key(path):
+    """Key of an image's saved info: the date part of bing_YYYYMMDD.jpg."""
+    return Path(str(path)).stem.split("_")[-1]
+
+
 def parse_bing_images(data):
     """Turn the HPImageArchive JSON into a list of dicts, newest first:
-    {'date': 'YYYYMMDD', 'urls': [...best first...], 'title': str}.
+    {'date': 'YYYYMMDD', 'urls': [...best first...], 'title': str,
+    'info': bing_image_info(...)}.
     Entries missing a date or urlbase are skipped."""
     entries = []
     for img in (data or {}).get("images", []) or []:
@@ -124,6 +151,7 @@ def parse_bing_images(data):
             "date": str(date),
             "urls": [BING_IMAGE_HOST + urlbase + suffix for suffix in IMAGE_RESOLUTION_SUFFIXES],
             "title": img.get("title") or img.get("copyright") or "",
+            "info": bing_image_info(img),
         })
     return entries
 

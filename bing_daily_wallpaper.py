@@ -41,7 +41,7 @@ def check_single_instance():
 try:
     from _version import __version__ as VERSION
 except ImportError:
-    VERSION = "1.4.6"
+    VERSION = "1.4.7"
 
 # Configuration
 # Bing API, retry and retention constants live in bing_core.py.
@@ -66,6 +66,35 @@ logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s - %(levelname)s - [%(threadName)s] - %(message)s'
 )
+
+class HoverTip:
+    """Small tooltip shown while the mouse is over a widget."""
+
+    def __init__(self, widget, text=""):
+        self.widget = widget
+        self.text = text
+        self.tip = None
+        widget.bind("<Enter>", self.show, add="+")
+        widget.bind("<Leave>", self.hide, add="+")
+        widget.bind("<Destroy>", self.hide, add="+")
+
+    def show(self, _event=None):
+        if self.tip or not self.text:
+            return
+        self.tip = tk.Toplevel(self.widget)
+        self.tip.wm_overrideredirect(True)
+        self.tip.wm_attributes("-topmost", True)
+        tk.Label(self.tip, text=self.text, justify="left", background="#ffffe1", foreground="#000000",
+                 relief="solid", borderwidth=1, padx=6, pady=3, wraplength=520).pack()
+        x = self.widget.winfo_rootx()
+        y = self.widget.winfo_rooty() + self.widget.winfo_height() + 4
+        self.tip.wm_geometry(f"+{x}+{y}")
+
+    def hide(self, _event=None):
+        if self.tip:
+            self.tip.destroy()
+            self.tip = None
+
 
 class BingTrayApp(WallpaperService):
     """Windows tray front end. All download/backfill/retention/config logic
@@ -716,6 +745,53 @@ class BingTrayApp(WallpaperService):
         preview_name_label = ttk.Label(preview_frame, font=("Segoe UI", 10, "bold"), anchor="center")
         preview_name_label.grid(row=1, column=0, sticky="ew", pady=(8, 0))
 
+        # Copyright | title | Quiz, from Bing's description of the image.
+        info_frame = ttk.Frame(preview_frame)
+        info_frame.grid(row=2, column=0, pady=(4, 0))
+        link_font = ("Segoe UI", 9, "underline")
+        copyright_label = ttk.Label(info_frame, text="Copyright")
+        title_label = ttk.Label(info_frame, font=("Segoe UI", 9))
+        quiz_label = ttk.Label(info_frame, text="Quiz")
+        copyright_tip = HoverTip(copyright_label)
+        HoverTip(quiz_label, "Bing homepage quiz")
+        info_links = {}
+
+        def open_info_link(key):
+            if info_links.get(key):
+                self.open_url(info_links[key])
+
+        copyright_label.bind("<Button-1>", lambda _e: open_info_link("copyright_link"))
+        quiz_label.bind("<Button-1>", lambda _e: open_info_link("quiz_url"))
+
+        def refresh_preview_info(path):
+            """Copyright (hover: the caption, click: Bing's page about it),
+            the title, and Quiz (click: Bing's homepage quiz)."""
+            info = (self.image_info_for(path) if path else None) or {}
+            info_links.clear()
+            info_links.update({k: info.get(k) for k in ("copyright_link", "quiz_url")})
+            copyright_tip.text = info.get("copyright", "")
+            copyright_tip.hide()
+            for widget in (copyright_label, title_label, quiz_label):
+                widget.pack_forget()
+            for widget, shown, url in (
+                (copyright_label, info.get("copyright") or info.get("copyright_link"), info.get("copyright_link")),
+                (title_label, info.get("title"), None),
+                (quiz_label, info.get("quiz_url"), info.get("quiz_url")),
+            ):
+                if not shown:
+                    continue
+                if widget is title_label:
+                    widget.configure(text=info["title"])
+                elif url:
+                    widget.configure(font=link_font, foreground="#0563c1", cursor="hand2")
+                else:
+                    widget.configure(font=("Segoe UI", 9), foreground="", cursor="")
+                widget.pack(side="left", padx=9)
+            if info_frame.pack_slaves():
+                info_frame.grid()
+            else:
+                info_frame.grid_remove()
+
         latest_frame = ttk.LabelFrame(main_frame, text="Latest 5", padding=6)
         latest_frame.grid(row=3, column=0, sticky="nsew", pady=(10, 0))
         for col in range(5):
@@ -848,6 +924,7 @@ class BingTrayApp(WallpaperService):
                 preview_label.configure(image="", text="No wallpaper set.")
                 preview_label.image = None
                 preview_name_label.configure(text="")
+                refresh_preview_info(None)
                 return
 
             preview_name_label.configure(text=path.name)
@@ -856,7 +933,9 @@ class BingTrayApp(WallpaperService):
                 preview_label.configure(image="", text="Error displaying image")
                 preview_label.image = None
                 preview_name_label.configure(text="")
+                refresh_preview_info(None)
                 return
+            refresh_preview_info(path)
 
             redraw_preview(force=True)
 
@@ -896,7 +975,7 @@ class BingTrayApp(WallpaperService):
             if source is None:
                 return
             avail_w = max(preview_frame.winfo_width() - 16, 220)
-            avail_h = max(preview_frame.winfo_height() - 50, 180)
+            avail_h = max(preview_frame.winfo_height() - 50 - (28 if info_frame.winfo_manager() else 0), 180)
             size_key = (avail_w, avail_h)
             if not force and render_state["preview_size"] == size_key:
                 return

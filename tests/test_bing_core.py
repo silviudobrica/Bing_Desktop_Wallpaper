@@ -76,6 +76,27 @@ def test_parse_bing_images_builds_candidates_newest_first():
     assert entries[1]["title"] == "B (c)"
 
 
+def test_bing_image_info_takes_title_copyright_and_absolute_links():
+    img = {
+        "startdate": "20261206", "urlbase": "/th?id=OHR.BlueDanube_EN-US7561156212",
+        "copyright": "Fisherman's Bastion overlooking the Danube, Budapest, Hungary (© ZoltanGabor/Getty Images)",
+        "copyrightlink": "https://www.bing.com/search?q=fishermans+bastion&form=hpcapt&filters=HpDate%3a%2220261206_0800%22",
+        "title": "Storybook panorama",
+        "quiz": "/search?q=Bing+homepage+quiz&filters=WQOskey:%22HPQuiz_20261206_BlueDanube%22&FORM=HPQUIZ",
+    }
+    info = core.parse_bing_images({"images": [img]})[0]["info"]
+    assert info == {
+        "title": "Storybook panorama",
+        "copyright": img["copyright"],
+        "copyright_link": img["copyrightlink"],
+        "quiz_url": "https://www.bing.com/search?q=Bing+homepage+quiz&filters=WQOskey:%22HPQuiz_20261206_BlueDanube%22&FORM=HPQUIZ",
+    }
+    # missing fields stay empty; only web links are ever handed to the browser
+    assert core.bing_image_info({"copyrightlink": "javascript:void(0)", "quiz": "//evil.example/x"}) == {
+        "title": "", "copyright": "", "copyright_link": "", "quiz_url": ""}
+    assert core.image_info_key(Path("x") / "bing_20261206.jpg") == "20261206"
+
+
 def test_parse_bing_images_tolerates_empty_payloads():
     assert core.parse_bing_images({}) == []
     assert core.parse_bing_images(None) == []

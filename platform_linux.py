@@ -8,6 +8,10 @@ Wallpaper   KDE: Plasma shell scripting over D-Bus (silent).
             Wallpaper portal (the desktop may ask for confirmation).
 Lock screen KDE: kscreenlockerrc. GNOME outside Flatpak: gsettings.
             Else: the Wallpaper portal with set-on=lockscreen.
+Login       Plasma Login Manager: its root-owned config is pointed once
+screen      (administrator password, through KDE's own settings helper) at
+            a fixed copy of the image the app owns; after that only the
+            copy is replaced, with no prompt.
 Proxies     Looked up fresh before every request: the XDG ProxyResolver
             portal (what the desktop's proxy settings say right now), then
             KDE's kioslaverc, then GNOME's gsettings, then the environment.
@@ -22,6 +26,7 @@ import os
 import re
 import secrets
 import shutil
+import struct
 import subprocess
 import urllib.parse
 from dataclasses import dataclass
@@ -37,6 +42,14 @@ APP_DIR_NAME = "bing-wallpaper"
 PORTAL_BUS = "org.freedesktop.portal.Desktop"
 PORTAL_PATH = "/org/freedesktop/portal/desktop"
 PLASMA_BUS = "org.kde.plasmashell"
+
+# Plasma Login Manager (the SDDM successor shipped with Plasma 6.6+).
+PLASMA_LOGIN_CONFIG = "/etc/plasmalogin.conf"
+PLASMA_LOGIN_USER = "plasmalogin"  # the account the login screen runs as
+PLASMA_LOGIN_HELPER = "org.kde.kcontrol.kcmplasmalogin"  # KAuth helper of its System Settings page
+PLASMA_LOGIN_IMAGE_GROUP = ("Greeter", "Wallpaper", "org.kde.image", "General")
+LOGIN_SCREEN_DIR_NAME = ".login-screen"
+LOGIN_SCREEN_FILE_NAME = "wallpaper.jpg"
 
 # Plasma shell script: switch every desktop containment to the image plugin
 # and point it at the file. Same thing plasma-apply-wallpaperimage does.
@@ -258,6 +271,21 @@ class DBus:
                 code, results = signal.body
                 return int(code), dict(results)
 
+    def kauth_action(self, helper_id, action, arguments, timeout=300):
+        """Run an action of a KDE (KAuth) settings helper on the system bus.
+        arguments: the QDataStream-serialized argument map. polkit asks for
+        the password while the call is pending, hence the long timeout.
+        Returns the serialized ActionReply."""
+        from jeepney import DBusAddress, MessageType, new_method_call
+        from jeepney.io.blocking import open_dbus_connection
+        with open_dbus_connection(bus="SYSTEM") as conn:
+            addr = DBusAddress("/", bus_name=helper_id, interface="org.kde.kf6auth")
+            body = (action, conn.unique_name.encode(), {}, bytes(arguments), {})
+            reply = conn.send_and_get_reply(new_method_call(addr, "performAction", "saya{sv}aya{sh}", body), timeout=timeout)
+            if reply.header.message_type == MessageType.error:
+                raise RuntimeError(reply.body[0] if reply.body else "D-Bus error")
+            return bytes(reply.body[0])
+
 
 # ---------------------------------------------------------------- platform
 class LinuxPlatform(Platform):
@@ -274,6 +302,7 @@ class LinuxPlatform(Platform):
         self.dbus = dbus or DBus()
         self.name = f"linux-{self.desktop}" + ("-flatpak" if self.in_flatpak else "")
         self._portal_lock_screen_done_for = None
+        self._login_manager_found = None
         self._autostart_flag = Path(paths.data_dir) / "autostart.enabled"
 
     def describe(self):
@@ -383,6 +412,84 @@ class LinuxPlatform(Platform):
         temp = path.with_name(path.name + ".tmp")
         temp.write_text(content, encoding="utf-8")
         os.replace(temp, path)
+
+    # ------------------------------------------------------------ login screen
+    @property
+    def supports_login_screen(self):
+        """True when Plasma Login Manager is installed on the host."""
+        if self._login_manager_found is None:
+            try:
+                if self.in_flatpak:  # the host's /etc is not visible in the sandbox
+                    code, _ = self._run_system_command(["test", "-e", PLASMA_LOGIN_CONFIG], 10)
+                    self._login_manager_found = code == 0
+                else:
+                    self._login_manager_found = Path(PLASMA_LOGIN_CONFIG).exists()
+            except Exception:
+                self._login_manager_found = False
+        return self._login_manager_found
+
+    def login_screen_image_path(self):
+        """The fixed file the login manager is pointed at. It sits next to
+        the wallpapers because that folder has the same path inside and
+        outside the Flatpak sandbox."""
+        return Path(self.paths.image_dir) / LOGIN_SCREEN_DIR_NAME / LOGIN_SCREEN_FILE_NAME
+
+    def set_login_screen(self, image_path, allow_prompt=False):
+        """Show image_path on the Plasma Login Manager screen. Returns
+        (ok, detail). The daily update only replaces the app's fixed copy.
+        Pointing the login manager at that copy rewrites /etc/plasmalogin.conf
+        and needs the administrator password, so it happens only when
+        allow_prompt is set (the user just ticked the option)."""
+        if not self.supports_login_screen:
+            return False, "Plasma Login Manager was not found on this system"
+        try:
+            target = self.login_screen_image_path()
+            publish_login_screen_image(image_path, target)
+            target = target.resolve()  # the real folders, should Pictures be a symlink
+            self._let_greeter_read(target.parent)
+            uri = target.as_uri()
+            config = self._read_plasma_login_config()
+            if plasma_login_points_at(config, uri):
+                return True, "Plasma Login Manager"
+            if not allow_prompt:
+                return False, ("Plasma Login Manager is not set to the app's image; untick and tick the login "
+                               "screen option in Settings to point it there (asks for the administrator password)")
+            reply = self.dbus.kauth_action(PLASMA_LOGIN_HELPER, PLASMA_LOGIN_HELPER + ".save",
+                                           qt_string_map({"config": plasma_login_config(config, uri)}))
+        except Exception as e:
+            return False, str(e)
+        ok, detail = parse_kauth_reply(reply)
+        return (True, "Plasma Login Manager (now set to the app's image)") if ok else (False, detail)
+
+    def _let_greeter_read(self, directory):
+        """The login screen runs as its own system account, which cannot enter
+        a private (0700) home. Grant that account, and only it, permission
+        to pass through the folders leading to the image; listing them or
+        reading other files stays denied."""
+        dirs = [str(d) for d in greeter_access_dirs(directory, Path.home())]
+        try:
+            code, output = self._run_system_command(["setfacl", "-m", f"u:{PLASMA_LOGIN_USER}:x"] + dirs, 30)
+        except FileNotFoundError:
+            code, output = 127, "setfacl could not be run"
+        if code != 0:
+            tail = (output.strip().splitlines() or [f"setfacl exited with {code}"])[-1]
+            raise RuntimeError(f"could not let the login screen read the image folder: {tail}")
+
+    def _read_plasma_login_config(self):
+        if not self.in_flatpak:
+            return Path(PLASMA_LOGIN_CONFIG).read_text(encoding="utf-8")
+        code, output = self._run_system_command(["cat", PLASMA_LOGIN_CONFIG], 10)
+        if code != 0:
+            raise RuntimeError(f"could not read {PLASMA_LOGIN_CONFIG}: {output.strip()}")
+        return output
+
+    def _run_system_command(self, cmd, timeout):
+        """Run cmd on the real system: through the host from a Flatpak
+        sandbox, directly otherwise. Returns (exit code, output)."""
+        if self.in_flatpak:
+            return self._run_host_command(cmd, timeout)
+        proc = subprocess.run(list(cmd), capture_output=True, text=True, timeout=timeout)
+        return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
 
     # ------------------------------------------------------------ proxies
     def system_proxies(self, url=None):
@@ -566,6 +673,124 @@ def kde_lock_screen_config(text, uri):
     out = io.StringIO()
     parser.write(out, space_around_delimiters=False)
     return out.getvalue().rstrip("\n") + "\n"
+
+
+# ---------------------------------------------------------------- login screen
+def kconfig_get(text, groups, key):
+    """Value of key in the KConfig group [a][b]..., or None. As in KConfig,
+    the last occurrence wins."""
+    header = "[" + "][".join(groups) + "]"
+    value, inside = None, False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            inside = stripped == header
+        elif inside and "=" in stripped and not stripped.startswith("#"):
+            name, _, rest = stripped.partition("=")
+            if name.strip() == key:
+                value = rest.strip()
+    return value
+
+
+def kconfig_set(text, groups, key, value):
+    """Return KConfig text with key=value in group [a][b]...; every other
+    line, comments included, is kept as it is."""
+    header = "[" + "][".join(groups) + "]"
+    lines = text.splitlines()
+    inside, matches, group_end = False, [], None
+    for i, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            inside = stripped == header
+            if inside:
+                group_end = i
+        elif inside and stripped:
+            group_end = i
+            if not stripped.startswith("#") and stripped.partition("=")[0].strip() == key:
+                matches.append(i)
+    if matches:
+        for i in matches:
+            lines[i] = f"{key}={value}"
+    elif group_end is not None:
+        lines.insert(group_end + 1, f"{key}={value}")
+    else:
+        if lines and lines[-1].strip():
+            lines.append("")
+        lines += [header, f"{key}={value}"]
+    return "\n".join(lines) + "\n"
+
+
+def plasma_login_points_at(config_text, uri):
+    """True when Plasma Login Manager already shows the image at uri."""
+    plugin = kconfig_get(config_text, ("Greeter",), "WallpaperPluginId")
+    return plugin in (None, "org.kde.image") and kconfig_get(config_text, PLASMA_LOGIN_IMAGE_GROUP, "Image") == uri
+
+
+def plasma_login_config(config_text, uri):
+    """plasmalogin.conf content with the image wallpaper pointed at uri;
+    all other settings (autologin, preselected user, ...) are kept."""
+    text = kconfig_set(config_text, ("Greeter",), "WallpaperPluginId", "org.kde.image")
+    return kconfig_set(text, PLASMA_LOGIN_IMAGE_GROUP, "Image", uri)
+
+
+def publish_login_screen_image(image_path, target):
+    """Copy the image to the fixed path the login manager reads, replacing
+    the previous one atomically, readable by other accounts."""
+    target = Path(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    os.chmod(target.parent, 0o755)
+    temp = target.with_name(target.name + ".tmp")
+    shutil.copyfile(image_path, temp)
+    os.chmod(temp, 0o644)
+    os.replace(temp, target)
+
+
+def greeter_access_dirs(directory, home):
+    """The folders the login screen account must be able to pass through to
+    reach a file in directory: directory itself and its parents up to the
+    home folder. Outside the home folder only directory is returned."""
+    directory, home = Path(directory), Path(home)
+    if home != directory and home not in directory.parents:
+        return [directory]
+    result = [directory]
+    while result[-1] != home:
+        result.append(result[-1].parent)
+    return result
+
+
+def _qt_string(value):
+    data = str(value).encode("utf-16-be")
+    return struct.pack(">I", len(data)) + data
+
+
+def qt_string_map(values):
+    """A {str: str} dict as Qt's QDataStream writes a QVariantMap of
+    QStrings: the argument format of KAuth helpers."""
+    out = struct.pack(">I", len(values))
+    for key in sorted(values):
+        out += _qt_string(key) + struct.pack(">IB", 10, 0) + _qt_string(values[key])  # 10 = QMetaType::QString
+    return out
+
+
+def parse_kauth_reply(blob):
+    """(ok, detail) from a serialized KAuth ActionReply: a QVariantMap of
+    result data (empty for this helper), int error code, uint type
+    (0 KAuth error, 1 helper error, 2 success), QString description."""
+    try:
+        (count,) = struct.unpack_from(">I", blob, 0)
+        if count:
+            raise ValueError("unexpected result data")
+        code, kind, length = struct.unpack_from(">iII", blob, 4)
+        description = "" if length == 0xFFFFFFFF else blob[16:16 + length].decode("utf-16-be", "replace")
+    except (struct.error, ValueError) as e:
+        return False, f"the settings helper sent a reply the app does not understand ({e})"
+    if kind == 2:
+        return True, "saved"
+    if kind == 0 and code in (4, 5):  # AuthorizationDeniedError, UserCancelledError
+        return False, "the administrator password was not given, so the login screen was left unchanged"
+    if kind == 0:
+        return False, description or f"the settings helper refused the request (KAuth error {code})"
+    return False, description or f"the Plasma Login Manager settings helper could not save the configuration (error {code})"
 
 
 def autostart_desktop_entry(command):

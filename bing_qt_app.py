@@ -17,6 +17,7 @@ import datetime
 import logging
 import os
 import re
+import html
 import sys
 import threading
 import time
@@ -42,7 +43,7 @@ from platform_linux import APP_DISPLAY_NAME, APP_ID, LinuxPlatform, linux_paths
 try:
     from _version import __version__ as VERSION
 except ImportError:
-    VERSION = "1.4.6"
+    VERSION = "1.4.7"
 
 # Name of the launcher script the Flatpak manifest installs into /app/bin.
 LAUNCHER_NAME = "bing-wallpaper"
@@ -299,6 +300,15 @@ class SettingsDialog(QDialog):
         if not self.lock_screen.isEnabled():
             self.lock_screen.setToolTip("Not supported on this desktop")
         layout.addWidget(self.lock_screen)
+        self.login_screen = QCheckBox("Also set the login screen image (asks for the administrator password once)")
+        self.login_screen.setChecked(bool(config.get("set_login_screen", False)))
+        self.login_screen.setEnabled(bool(getattr(service.platform, "supports_login_screen", False)))
+        self.login_screen.setToolTip(
+            "Shown by Plasma Login Manager before anyone is logged in.\n"
+            "Turning this on points the login manager at the app's image once;\n"
+            "the daily updates after that need no password."
+            if self.login_screen.isEnabled() else "Needs Plasma Login Manager, which was not found on this system")
+        layout.addWidget(self.login_screen)
         layout.addWidget(self._separator())
 
         self.startup = QCheckBox("Run at Startup")
@@ -381,6 +391,9 @@ class SettingsDialog(QDialog):
             lock_screen_enabled = self.lock_screen.isChecked()
             lock_screen_was_enabled = bool(service.config.get("set_lock_screen", False))
             service.config["set_lock_screen"] = lock_screen_enabled
+            login_screen_enabled = self.login_screen.isChecked()
+            login_screen_was_enabled = bool(service.config.get("set_login_screen", False))
+            service.config["set_login_screen"] = login_screen_enabled
             service.save_config()
 
             if lock_screen_enabled and not lock_screen_was_enabled:
@@ -395,6 +408,10 @@ class SettingsDialog(QDialog):
                     image = service.current_image_path or service.latest_local_image()
                     if image:
                         service.apply_lock_screen(image)
+            if login_screen_enabled and not login_screen_was_enabled:
+                image = service.current_image_path or service.latest_local_image()
+                if image:
+                    service.apply_login_screen(image, allow_prompt=True)
             service.set_startup_enabled(self.startup.isChecked())
 
             service.set_status("Settings saved")
@@ -450,6 +467,7 @@ class MainWindow(QMainWindow):
         signals.state_changed.connect(self.refresh_status)
         signals.wallpaper_applied.connect(self.on_wallpaper_applied)
         signals.images_changed.connect(self.reload_gallery)
+        signals.images_changed.connect(self.refresh_preview_info)  # a check may have just fetched it
 
         self.refresh_status()
         self.reload_gallery()
@@ -497,6 +515,25 @@ class MainWindow(QMainWindow):
         name_font.setPointSize(name_font.pointSize() + 1)
         self.preview_name.setFont(name_font)
         preview_layout.addWidget(self.preview_name)
+        # Copyright | title | Quiz, from Bing's description of the image.
+        self.preview_info = QWidget()
+        info_row = QHBoxLayout(self.preview_info)
+        info_row.setContentsMargins(0, 0, 0, 0)
+        info_row.setSpacing(18)
+        info_row.addStretch(1)
+        self.preview_copyright = QLabel()
+        self.preview_copyright.linkActivated.connect(self.service.open_url)
+        info_row.addWidget(self.preview_copyright)
+        self.preview_title = QLabel()
+        self.preview_title.setTextFormat(Qt.PlainText)
+        info_row.addWidget(self.preview_title)
+        self.preview_quiz = QLabel()
+        self.preview_quiz.setToolTip("Bing homepage quiz")
+        self.preview_quiz.linkActivated.connect(self.service.open_url)
+        info_row.addWidget(self.preview_quiz)
+        info_row.addStretch(1)
+        self.preview_info.hide()
+        preview_layout.addWidget(self.preview_info)
         root.addWidget(preview_box, 5)
 
         latest_box = QGroupBox(f"Latest {GALLERY_PAGE}")
@@ -587,6 +624,7 @@ class MainWindow(QMainWindow):
             self.preview_label.setPixmap(QPixmap())
             self.preview_label.setText("No wallpaper set.")
             self.preview_name.setText("")
+            self.refresh_preview_info()
             return
         if self.preview_source is None:
             self.preview_source = load_scaled_pixmap(path, PREVIEW_MAX)
@@ -594,9 +632,29 @@ class MainWindow(QMainWindow):
             self.preview_label.setPixmap(QPixmap())
             self.preview_label.setText("Error displaying image")
             self.preview_name.setText("")
+            self.refresh_preview_info()
             return
         self.preview_name.setText(Path(path).name)
+        self.refresh_preview_info()
         self.redraw_preview()
+
+    def refresh_preview_info(self):
+        """Copyright (hover: the caption, click: Bing's page about it), the
+        title, and Quiz (click: Bing's homepage quiz) under the preview."""
+        info = self.service.image_info_for(self.preview_path) if self.preview_name.text() else None
+        info = info or {}
+
+        def link(text, url):
+            return f'<a href="{html.escape(url, quote=True)}">{text}</a>' if url else text
+
+        self.preview_copyright.setText(link("Copyright", info.get("copyright_link")))
+        self.preview_copyright.setToolTip(info.get("copyright", ""))
+        self.preview_copyright.setVisible(bool(info.get("copyright") or info.get("copyright_link")))
+        self.preview_title.setText(info.get("title", ""))
+        self.preview_title.setVisible(bool(info.get("title")))
+        self.preview_quiz.setText(link("Quiz", info.get("quiz_url")))
+        self.preview_quiz.setVisible(bool(info.get("quiz_url")))
+        self.preview_info.setVisible(any(info.get(k) for k in ("copyright", "copyright_link", "title", "quiz_url")))
 
     def redraw_preview(self):
         if self.preview_source is None:

@@ -62,8 +62,8 @@ Releases are published by CI when a version tag is pushed. The tag must match `_
 2. Commit, then tag and push:
 
    ```powershell
-   git tag v1.4.6
-   git push origin main v1.4.6
+   git tag v1.4.7
+   git push origin main v1.4.7
    ```
 
 3. The `release` job waits for the tests and the build, verifies that the tag matches `_version.py`, creates the GitHub release named `Bing Daily Wallpaper v<version>` with `RELEASE_NOTES_<version>.md` as its body (GitHub-generated notes if the file is missing), and attaches the CI-built `InstallBingWallpaper.exe` and `BingWallpaper.flatpak`, each with its `.sha256`. Tags containing a `-` (for example `v1.4.0-beta1`) are marked as pre-releases.
@@ -200,6 +200,11 @@ The Linux app (`bing_qt_app.py`, PySide6) is the same application on a different
 
 *   **Files:** config in `~/.var/app/io.github.silviudobrica.BingWallpaper/config/bing-wallpaper/config.json` (or `~/.config/bing-wallpaper/` outside Flatpak), logs under the matching `data/bing-wallpaper/logs/`, wallpapers in `~/Pictures/Bing` (the XDG Pictures folder).
 *   **Wallpaper and lock screen:** KDE Plasma gets the wallpaper through `org.kde.plasmashell` scripting and the lock screen through `kscreenlockerrc`. GNOME uses gsettings outside Flatpak and the XDG Wallpaper portal inside it (one portal call sets both background and lock screen). Other desktops use the portal; if it has no wallpaper backend the status panel reports it.
+*   **Login screen:** Settings > *Also set the login screen image* covers Plasma Login Manager (the option is greyed out when it is not installed; SDDM is not supported). The login manager keeps its wallpaper in the root-owned `/etc/plasmalogin.conf` and runs as its own account, `plasmalogin`, which cannot read a private home folder. So the app keeps one fixed copy of the current image, `~/Pictures/Bing/.login-screen/wallpaper.jpg`, and:
+    *   when the option is turned on, asks KDE's own settings helper (the one behind System Settings > Login Screen) to point the image wallpaper at that file. This is the only step that needs the administrator password. Every other setting in `plasmalogin.conf` is kept.
+    *   on every wallpaper change, replaces the copy and makes sure the `plasmalogin` account may pass through `~`, `~/Pictures` and `~/Pictures/Bing` (`setfacl -m u:plasmalogin:x`: it can reach the image, but not list or read anything else).
+
+    The new image shows the next time the login screen starts (log out or reboot). Choosing a wallpaper in System Settings > Login Screen takes the login manager away from the app's file again; the status panel then says so, and unticking and ticking the option points it back. Turning the option off leaves the last image in place until you choose another one there.
 *   **Proxy:** before every request the app asks the XDG ProxyResolver portal for the proxy of that URL, then falls back to `~/.config/kioslaverc` (manual, PAC and environment-variable modes), GNOME's `org.gnome.system.proxy`, and finally `http_proxy`/`https_proxy`. Nothing is cached, so changing the system proxy takes effect immediately. The Settings proxy fields override all of this.
 *   **Startup:** Settings > Run at Startup asks the Background portal for autostart (`bing-wallpaper --hidden`); outside Flatpak it writes `~/.config/autostart/io.github.silviudobrica.BingWallpaper.desktop`.
 *   **Tray:** StatusNotifier, shown by Plasma out of the box. On GNOME without a tray extension the window stays visible and closing it quits the app.

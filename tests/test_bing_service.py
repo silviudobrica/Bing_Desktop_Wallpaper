@@ -230,6 +230,33 @@ def test_detected_proxy_is_persisted_only_when_platform_says_so(tmp_path):
     assert json.loads((tmp_path / "config.json").read_text())["proxy_port"] == "3128"
 
 
+# ---------------------------------------------------------------- image info
+def test_image_info_is_saved_per_image_and_survives_a_restart(svc, tmp_path):
+    route_images(svc, ["20261119", "20261118"])
+    svc.check_and_update(force=True)
+    info = svc.image_info_for(svc.image_dir / "bing_20261119.jpg")
+    assert info["title"] == "Pic 20261119" and info["copyright"] == "c"
+    assert svc.image_info_for(svc.image_dir / "bing_20261118.jpg")["title"] == "Pic 20261118"
+    assert svc.image_info_for(svc.image_dir / "bing_20200101.jpg") is None
+    assert svc.image_info_for(None) is None
+
+    again = RecordingService(FakePlatform(), tmp_path / "cfg" / "config.json", tmp_path / "Bing", "TestApp", "1.0.0")
+    assert again.image_info == svc.image_info
+
+    # info of an image that is gone is dropped at the next check
+    (svc.image_dir / "bing_20261118.jpg").unlink()
+    again.remember_image_info(core.parse_bing_images(bing_payload(["20261120"])))
+    assert sorted(again.image_info) == ["20261119", "20261120"]
+    assert sorted(json.loads((tmp_path / "cfg" / "image_info.json").read_text(encoding="utf-8"))) == ["20261119", "20261120"]
+
+
+def test_unreadable_image_info_file_is_ignored(tmp_path):
+    (tmp_path / "cfg").mkdir()
+    (tmp_path / "cfg" / "image_info.json").write_text("{broken")
+    service = RecordingService(FakePlatform(), tmp_path / "cfg" / "config.json", tmp_path / "Bing", "TestApp", "1.0.0")
+    assert service.image_info == {}
+
+
 # ---------------------------------------------------------------- lock screen
 def test_lock_screen_applied_after_wallpaper_when_enabled(svc):
     svc.config["set_lock_screen"] = True
@@ -255,6 +282,28 @@ def test_lock_screen_failure_detail_is_recorded(svc):
     image.write_bytes(jpeg_bytes())
     svc._set_lock_screen_blocking(image)
     assert svc.last_error == "Lock screen update failed: portal refused"
+
+
+# ---------------------------------------------------------------- login screen
+def test_login_screen_follows_the_wallpaper_without_prompting(svc):
+    calls = []
+    svc.platform.set_login_screen = lambda path, allow_prompt=False: (calls.append((Path(path), allow_prompt)), (True, "fake"))[1]
+    image = svc.image_dir / "bing_20261119.jpg"
+    image.write_bytes(jpeg_bytes())
+    svc.set_wallpaper(image)
+    assert calls == []  # off by default
+    svc.config["set_login_screen"] = True
+    worker = threading.Thread(target=svc.set_wallpaper, args=(image,))  # off the main thread it runs inline
+    worker.start()
+    worker.join(5)
+    assert calls == [(image, False)]
+
+
+def test_login_screen_failure_detail_is_recorded(svc):
+    image = svc.image_dir / "bing_20261119.jpg"
+    image.write_bytes(jpeg_bytes())
+    assert svc._set_login_screen_blocking(image, allow_prompt=True) is False
+    assert svc.last_error == "Login screen update failed: login screen is not supported on this platform"
 
 
 def test_apply_lock_screen_from_main_thread_uses_worker(svc):
