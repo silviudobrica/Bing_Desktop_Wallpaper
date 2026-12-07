@@ -21,19 +21,6 @@ if (-not (Test-Path "file_version_info.txt")) {
 # 1. Clean previous builds
 Remove-Item -Recurse -Force "dist", "build" -ErrorAction SilentlyContinue
 
-# 2. Build the Main Application (BingWallpaper.exe)
-Write-Host "Building Main Application..." -ForegroundColor Cyan
-pyinstaller --noconfirm --clean "BingWallpaper.spec"
-
-if (-not (Test-Path "dist\BingWallpaper.exe")) {
-    Write-Error "Failed to build Main Application."
-    exit 1
-}
-
-# 3. Build the Installer (InstallBingWallpaper.exe)
-Write-Host "Building Installer..." -ForegroundColor Cyan
-pyinstaller --noconfirm --clean "InstallBingWallpaper.spec"
-
 function Sign-Executable {
     param(
         [Parameter(Mandatory = $true)]
@@ -70,7 +57,31 @@ function Sign-Executable {
     }
 }
 
-Sign-Executable -ExePath "dist\BingWallpaper.exe"
+# 2. Build the Main Application as a folder (dist\BingWallpaper\BingWallpaper.exe + _internal).
+#    A one-file exe would unpack itself into %TEMP% on every launch.
+Write-Host "Building Main Application..." -ForegroundColor Cyan
+pyinstaller --noconfirm --clean "BingWallpaper.spec"
+
+if (-not (Test-Path "dist\BingWallpaper\BingWallpaper.exe")) {
+    Write-Error "Failed to build Main Application."
+    exit 1
+}
+
+# Sign before packing, so the installed exe carries the signature.
+Sign-Executable -ExePath "dist\BingWallpaper\BingWallpaper.exe"
+
+# 3. Pack the app folder into the single archive the installer carries.
+Write-Host "Packing application payload..." -ForegroundColor Cyan
+python -c "import shutil; shutil.make_archive('dist/BingWallpaper', 'zip', 'dist/BingWallpaper')"
+if (-not (Test-Path "dist\BingWallpaper.zip")) {
+    Write-Error "Failed to pack the application payload."
+    exit 1
+}
+
+# 4. Build the Installer (InstallBingWallpaper.exe)
+Write-Host "Building Installer..." -ForegroundColor Cyan
+pyinstaller --noconfirm --clean "InstallBingWallpaper.spec"
+
 Sign-Executable -ExePath "dist\InstallBingWallpaper.exe"
 
 if (Test-Path "dist\InstallBingWallpaper.exe") {

@@ -1,4 +1,7 @@
 build/
+dist/BingWallpaper/
+dist/BingWallpaper.zip
+dist/*.sha256
 BingWallpaper.exe
 __pycache__/
 *.pyc
