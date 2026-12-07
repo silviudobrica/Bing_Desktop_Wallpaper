@@ -371,3 +371,31 @@ def test_download_release_asset_discards_on_mismatch(svc, tmp_path):
     with pytest.raises(RuntimeError, match="checksum mismatch"):
         svc.download_release_asset("https://x/b.flatpak", "b.flatpak", "0" * 64, tmp_path / "updates")
     assert list((tmp_path / "updates").glob("*")) == []
+
+
+def test_custom_ca_bundle_is_combined_with_default_roots(svc, tmp_path):
+    import requests
+
+    assert svc.get_verify_option() is True
+
+    custom = tmp_path / "proxy-ca.pem"
+    custom.write_text("-----BEGIN CERTIFICATE-----\nPROXYCA\n-----END CERTIFICATE-----\n")
+    svc.config["ca_bundle_path"] = str(custom)
+
+    combined = Path(svc.get_verify_option())
+    assert combined != custom
+    text = combined.read_text()
+    assert "PROXYCA" in text
+    assert Path(requests.certs.where()).read_text().strip() in text
+
+    # Unchanged source: same file, not rewritten.
+    stamp = combined.stat().st_mtime_ns
+    assert Path(svc.get_verify_option()) == combined
+    assert combined.stat().st_mtime_ns == stamp
+
+    # Edited source is picked up.
+    custom.write_text("-----BEGIN CERTIFICATE-----\nNEWCA\n-----END CERTIFICATE-----\n")
+    assert "NEWCA" in Path(svc.get_verify_option()).read_text()
+
+    svc.config["ca_bundle_path"] = str(tmp_path / "missing.pem")
+    assert svc.get_verify_option() is True

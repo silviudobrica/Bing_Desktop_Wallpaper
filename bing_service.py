@@ -137,6 +137,8 @@ class WallpaperService:
         # Serializes wallpaper checks so startup, Check Now, F5 and the interval
         # loop never download the same image concurrently.
         self._check_lock = threading.Lock()
+        self._ca_bundle_lock = threading.Lock()
+        self._ca_bundle_cache = None  # (source key, combined bundle path)
 
         self.image_dir.mkdir(parents=True, exist_ok=True)
         self.cleanup_partial_downloads()
@@ -189,9 +191,37 @@ class WallpaperService:
         if not ca_bundle_path:
             return True
         if Path(ca_bundle_path).exists():
-            return ca_bundle_path
+            return self._combined_ca_bundle(Path(ca_bundle_path))
         log_msg(f"Configured CA bundle path not found: {ca_bundle_path}", "error")
         return True
+
+    def _combined_ca_bundle(self, custom_path):
+        """The user's CA bundle plus the default public roots, as one PEM file.
+
+        A proxy's bundle usually holds only the proxy's own CAs. Proxies that
+        inspect some sites and pass others through untouched need both sets:
+        used alone, the custom bundle would reject every site the proxy does
+        not re-sign.
+        """
+        try:
+            default_path = Path(requests.certs.where())
+            stat = custom_path.stat()
+            key = (str(custom_path), stat.st_mtime_ns, stat.st_size, str(default_path))
+            with self._ca_bundle_lock:
+                if self._ca_bundle_cache and self._ca_bundle_cache[0] == key:
+                    return self._ca_bundle_cache[1]
+                combined = self.config_file.with_name("ca_bundle_combined.pem")
+                combined.parent.mkdir(parents=True, exist_ok=True)
+                temp = combined.with_suffix(".pem.tmp")
+                temp.write_bytes(
+                    default_path.read_bytes().rstrip() + b"\n\n" + custom_path.read_bytes().strip() + b"\n"
+                )
+                os.replace(temp, combined)
+                self._ca_bundle_cache = (key, str(combined))
+                return str(combined)
+        except Exception as e:
+            log_msg(f"Could not combine CA bundle with the default roots, using it alone: {e}", "error")
+            return str(custom_path)
 
     def session_get(self, url, **kwargs):
         kwargs.setdefault("verify", self.get_verify_option())

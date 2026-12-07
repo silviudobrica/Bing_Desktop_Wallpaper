@@ -45,6 +45,11 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="1.5.0" date="2026-12-07">
+      <description>
+        <p>A CA bundle set in Settings is now trusted in addition to the built-in certificates instead of replacing them, so sites the proxy does not re-sign keep working.</p>
+      </description>
+    </release>
     <release version="1.4.9" date="2026-12-07">
       <description>
         <p>Windows: the app no longer unpacks itself on every start, the shortcut opens the window of an already running app, and the gallery uses far less memory. No changes on Linux.</p>
