@@ -2,6 +2,43 @@
 import os
 import sys
 import ctypes
+
+SINGLE_INSTANCE_MUTEX = "Local\\BingWallpaperTrayAppMutex"
+SHOW_WINDOW_EVENT = "Local\\BingWallpaperShowWindowEvent"
+
+
+def claim_single_instance():
+    """Return (mutex, show_event) for the first instance. A later launch asks
+    the running instance to open its window, then exits.
+
+    The event is created here, before the window exists, so a request made
+    while the first instance is still starting is kept until it can be served.
+    """
+    # use_last_error=True makes ctypes capture GetLastError right after the call,
+    # so it cannot be clobbered by other Win32 calls made by the runtime.
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.restype = ctypes.c_void_p
+    kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
+    kernel32.CreateEventW.restype = ctypes.c_void_p
+    kernel32.CreateEventW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_bool, ctypes.c_wchar_p]
+    kernel32.SetEvent.argtypes = [ctypes.c_void_p]
+
+    mutex = kernel32.CreateMutexW(None, False, SINGLE_INSTANCE_MUTEX)
+    already_running = ctypes.get_last_error() == 183  # ERROR_ALREADY_EXISTS
+    show_event = kernel32.CreateEventW(None, False, False, SHOW_WINDOW_EVENT)  # auto-reset
+    if already_running:
+        if show_event:
+            kernel32.SetEvent(show_event)
+        sys.exit(0)
+    return mutex, show_event  # Keep references so the handles stay open
+
+
+if __name__ == "__main__":
+    # Before the heavy imports below, so a second launch hands over quickly.
+    _app_mutex, _show_event = claim_single_instance()
+else:
+    _app_mutex, _show_event = None, None
+
 import datetime
 import time
 import threading
@@ -24,24 +61,11 @@ from bing_core import (
 from bing_service import WallpaperService, INTERVAL_PRESETS, RELEASES_API, log_msg
 from platform_windows import WindowsPlatform
 
-def check_single_instance():
-    mutex_name = "Local\\BingWallpaperTrayAppMutex"
-    # use_last_error=True makes ctypes capture GetLastError right after the call,
-    # so it cannot be clobbered by other Win32 calls made by the runtime.
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.CreateMutexW.restype = ctypes.c_void_p
-    kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
-    mutex = kernel32.CreateMutexW(None, False, mutex_name)
-    if ctypes.get_last_error() == 183: # ERROR_ALREADY_EXISTS
-        print("Application is already running.")
-        sys.exit(0)
-    return mutex # Keep a reference so it isn't garbage collected
-
 # Import centralized version
 try:
     from _version import __version__ as VERSION
 except ImportError:
-    VERSION = "1.4.8"
+    VERSION = "1.4.9"
 
 # Configuration
 # Bing API, retry and retention constants live in bing_core.py.
@@ -889,14 +913,24 @@ class BingTrayApp(WallpaperService):
 
         gallery_scroll.configure(command=on_gallery_scroll)
 
+        # A decoded 4K wallpaper is ~25 MB of RAM, so the caches keep copies no
+        # larger than they can ever be drawn: screen size for the preview, and
+        # a small fixed size for each gallery thumbnail.
+        THUMB_SOURCE_MAX = (640, 360)
+
+        def load_downscaled(path, max_size):
+            with Image.open(path) as img:
+                img.draft("RGB", max_size)  # JPEG: decode at reduced size directly
+                img.thumbnail(max_size)
+                return img.copy()
+
         def get_preview_source(path):
             if not path or not path.exists():
                 return None
             if preview_cache["path"] == path and preview_cache["image"] is not None:
                 return preview_cache["image"]
             try:
-                with Image.open(path) as img:
-                    source = img.copy()
+                source = load_downscaled(path, (win.winfo_screenwidth(), win.winfo_screenheight()))
                 preview_cache["path"] = path
                 preview_cache["image"] = source
                 return source
@@ -909,8 +943,7 @@ class BingTrayApp(WallpaperService):
             if path in thumb_source_cache:
                 return thumb_source_cache[path]
             try:
-                with Image.open(path) as img:
-                    source = img.copy()
+                source = load_downscaled(path, THUMB_SOURCE_MAX)
                 thumb_source_cache[path] = source
                 return source
             except (UnidentifiedImageError, OSError):
@@ -1080,11 +1113,37 @@ class BingTrayApp(WallpaperService):
             threading.Thread(target=self.icon.run, daemon=True).start()
             self.create_root()
             self.root.withdraw()
+            # Started from the event loop: root.after() from another thread
+            # only works once mainloop is running.
+            self.root.after(0, self.start_show_request_listener)
             self.root.mainloop()
         except KeyboardInterrupt:
             self.running = False
 
+    def start_show_request_listener(self):
+        """Open the window when another launch (e.g. the desktop shortcut) asks."""
+        if not _show_event:
+            return
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.WaitForSingleObject.restype = ctypes.c_uint32
+        kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+
+        def listen():
+            while self.running:
+                if kernel32.WaitForSingleObject(_show_event, 0xFFFFFFFF) != 0:  # not WAIT_OBJECT_0
+                    return
+                self.run_on_ui_thread(self.show_window_in_front)
+
+        threading.Thread(target=listen, daemon=True).start()
+
+    def show_window_in_front(self):
+        self.show_preview_window()
+        # Windows will not let a background process take the foreground, so
+        # pin the window on top for a moment to bring it above other windows.
+        self.root.attributes("-topmost", True)
+        self.root.after(300, lambda: self.root.attributes("-topmost", False))
+        self.root.focus_force()
+
 if __name__ == "__main__":
-    app_mutex = check_single_instance()
     app = BingTrayApp()
     app.run()

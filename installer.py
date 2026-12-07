@@ -12,19 +12,49 @@ import subprocess
 import time
 import tempfile
 import stat
+import zipfile
 
 import bing_core as core
 
 try:
     from _version import __version__ as VERSION
 except ImportError:
-    VERSION = "1.4.8"
+    VERSION = "1.4.9"
 
 APP_NAME = "BingWallpaper"
 PUBLISHER = "Silviu Dobrica"
 # Default Path: C:\Users\<User>\AppData\Local\Programs\BingWallpaper
 INSTALL_DIR = Path(os.environ["LOCALAPPDATA"]) / "Programs" / APP_NAME
 UNINSTALL_REG_PATH = fr"Software\Microsoft\Windows\CurrentVersion\Uninstall\{APP_NAME}"
+
+# The app is a PyInstaller one-dir build (exe + runtime folder), shipped inside
+# the installer as a single archive and unpacked once, at install time.
+APP_EXE_NAME = "BingWallpaper.exe"
+RUNTIME_DIR_NAME = "_internal"
+PAYLOAD_NAME = "BingWallpaper.zip"
+STAGING_DIR_NAME = "_staging"
+
+
+def find_payload():
+    if getattr(sys, 'frozen', False):
+        candidates = [Path(sys._MEIPASS) / PAYLOAD_NAME]
+    else:
+        candidates = [Path("dist") / PAYLOAD_NAME, Path(PAYLOAD_NAME)]
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate
+    return None
+
+
+def installed_size_kb():
+    total = 0
+    for path in [INSTALL_DIR / APP_EXE_NAME, *(INSTALL_DIR / RUNTIME_DIR_NAME).rglob("*")]:
+        try:
+            if path.is_file():
+                total += path.stat().st_size
+        except OSError:
+            pass
+    return max(1, total // 1024)
 
 
 def remove_shortcuts(log_fn=print):
@@ -238,23 +268,15 @@ class SimpleInstaller(tk.Tk):
             INSTALL_DIR.mkdir(parents=True, exist_ok=True)
             
             # 1. Source Detection
-            if getattr(sys, 'frozen', False):
-                base_path = sys._MEIPASS
-                src_exe = Path(base_path) / "BingWallpaper.exe"
-            else:
-                src_exe = Path("dist/BingWallpaper.exe") 
-            
-            if not src_exe.exists(): src_exe = Path("BingWallpaper.exe")
-
-            if not src_exe.exists():
-                messagebox.showerror("Error", f"Source file missing:\n{src_exe}")
+            payload = find_payload()
+            if payload is None:
+                messagebox.showerror("Error", f"Source file missing:\n{PAYLOAD_NAME}")
                 self.log("Source file missing.")
                 return
 
             # 2. File Copy
-            dst_exe = INSTALL_DIR / "BingWallpaper.exe"
-            self.log(f"Copying to {dst_exe}...")
-            self.copy_with_retries(src_exe, dst_exe)
+            dst_exe = INSTALL_DIR / APP_EXE_NAME
+            self.install_payload(payload)
 
             uninstall_exe = None
             if getattr(sys, 'frozen', False):
@@ -301,33 +323,52 @@ class SimpleInstaller(tk.Tk):
             messagebox.showerror("Error", f"Install failed: {str(e)}")
             self.log(f"Error: {str(e)}")
 
-    def copy_with_retries(self, src_exe, dst_exe, retries=8, delay=0.5):
+    def install_payload(self, payload, retries=8, delay=0.5):
+        """Unpack the app (BingWallpaper.exe + _internal) into INSTALL_DIR.
+
+        The archive is unpacked into a staging folder first, so a failed or
+        interrupted unpack leaves the installed app untouched; the swap itself
+        is a few renames.
+        """
+        staging = INSTALL_DIR / STAGING_DIR_NAME
+        shutil.rmtree(staging, ignore_errors=True)
+
+        with zipfile.ZipFile(payload) as archive:
+            members = archive.infolist()
+            self.log(f"Unpacking {len(members)} files...")
+            for index, member in enumerate(members, 1):
+                archive.extract(member, staging)
+                if index % 25 == 0:
+                    self.update()  # keep the window responsive
+
+        new_exe = staging / APP_EXE_NAME
+        new_runtime = staging / RUNTIME_DIR_NAME
+        if not new_exe.exists() or not new_runtime.is_dir():
+            shutil.rmtree(staging, ignore_errors=True)
+            raise Exception("Installer payload is incomplete.")
+
+        dst_exe = INSTALL_DIR / APP_EXE_NAME
+        dst_runtime = INSTALL_DIR / RUNTIME_DIR_NAME
         last_error = None
-        temp_target = dst_exe.with_suffix(".new")
 
         for attempt in range(1, retries + 1):
             try:
-                if temp_target.exists():
-                    temp_target.unlink()
-                shutil.copy2(src_exe, temp_target)
-                os.replace(temp_target, dst_exe)
+                # Each step is skipped once done, so a retry resumes where it failed.
+                if new_runtime.exists():
+                    if dst_runtime.exists():
+                        shutil.rmtree(dst_runtime)
+                    os.replace(new_runtime, dst_runtime)
+                if new_exe.exists():
+                    os.replace(new_exe, dst_exe)
+                shutil.rmtree(staging, ignore_errors=True)
                 return
-            except PermissionError as e:
+            except OSError as e:
                 last_error = e
-                self.log(f"File is locked (attempt {attempt}/{retries}). Retrying...")
+                self.log(f"Files are locked (attempt {attempt}/{retries}). Retrying...")
                 self.stop_running_app()
                 time.sleep(delay)
-            except Exception as e:
-                last_error = e
-                break
 
-        if temp_target.exists():
-            try:
-                temp_target.unlink()
-            except Exception:
-                pass
-
-        raise Exception(f"Unable to replace app executable after {retries} attempts: {last_error}")
+        raise Exception(f"Unable to replace app files after {retries} attempts: {last_error}")
 
     def create_shortcut(self, target, name, folder):
         try:
@@ -381,9 +422,8 @@ class SimpleInstaller(tk.Tk):
                 winreg.SetValueEx(key, "NoModify", 0, winreg.REG_DWORD, 1)
                 winreg.SetValueEx(key, "NoRepair", 0, winreg.REG_DWORD, 1)
 
-                app_exe = INSTALL_DIR / "BingWallpaper.exe"
-                if app_exe.exists():
-                    winreg.SetValueEx(key, "EstimatedSize", 0, winreg.REG_DWORD, max(1, app_exe.stat().st_size // 1024))
+                if (INSTALL_DIR / APP_EXE_NAME).exists():
+                    winreg.SetValueEx(key, "EstimatedSize", 0, winreg.REG_DWORD, installed_size_kb())
             self.log("Registered app in Windows Installed Apps.")
         except Exception as e:
             self.log(f"Uninstall registration error: {e}")
