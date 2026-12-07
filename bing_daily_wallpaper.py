@@ -65,7 +65,7 @@ from platform_windows import WindowsPlatform
 try:
     from _version import __version__ as VERSION
 except ImportError:
-    VERSION = "1.4.8"
+    VERSION = "1.4.9"
 
 # Configuration
 # Bing API, retry and retention constants live in bing_core.py.

@@ -19,7 +19,7 @@ import bing_core as core
 try:
     from _version import __version__ as VERSION
 except ImportError:
-    VERSION = "1.4.8"
+    VERSION = "1.4.9"
 
 APP_NAME = "BingWallpaper"
 PUBLISHER = "Silviu Dobrica"
